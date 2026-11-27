@@ -8,8 +8,17 @@ const PUERTO = 3000
 app.use(cors())
 app.use(express.json())
 
+const CLASES = {
+  guerrero: { vida: 120, ataque: 15, defensa: 12, velocidad: 8 },
+  mago: { vida: 80, ataque: 20, defensa: 6, velocidad: 10 },
+  arquero: { vida: 90, ataque: 17, defensa: 8, velocidad: 14 }
+}
+
 const jugadores = []
+const personajes = []
+const partidas = []
 let siguienteIdJugador = 1
+let siguienteIdPersonaje = 1
 
 function cifrar(contrasena) {
   return createHash("sha256").update(contrasena).digest("hex")
@@ -25,8 +34,24 @@ function datosJugador(jugador) {
   }
 }
 
+function esEnteroPositivo(valor) {
+  return Number.isInteger(valor) && valor > 0
+}
+
 function buscarJugador(id) {
   return jugadores.find((j) => j.id === id)
+}
+
+function buscarPersonaje(id) {
+  return personajes.find((p) => p.id === id)
+}
+
+function personajeEnPartidaActiva(personajeId) {
+  return partidas.some(
+    (p) =>
+      (p.estado === "pendiente" || p.estado === "en_curso") &&
+      p.combatientes.some((c) => c.personajeId === personajeId)
+  )
 }
 
 app.get("/api/estado", (req, res) => {
@@ -168,6 +193,94 @@ app.put("/api/players/:id", (req, res) => {
   if (contrasena !== undefined) jugador.contrasena = cifrar(contrasena)
 
   res.json(datosJugador(jugador))
+})
+
+app.get("/api/characters", (req, res) => {
+  res.json(personajes.filter((p) => p.jugadorId === req.jugador.id))
+})
+
+app.post("/api/characters", (req, res) => {
+  const { nombre, clase } = req.body
+
+  if (!nombre || typeof nombre !== "string" || nombre.trim() === "") {
+    return res.status(400).json({ mensaje: "El personaje necesita un nombre." })
+  }
+
+  const claseElegida = String(clase || "").toLowerCase()
+  if (!CLASES[claseElegida]) {
+    return res.status(400).json({ mensaje: "La clase debe ser guerrero, mago o arquero." })
+  }
+
+  const base = CLASES[claseElegida]
+  const personaje = {
+    id: siguienteIdPersonaje++,
+    jugadorId: req.jugador.id,
+    nombre: nombre.trim(),
+    clase: claseElegida,
+    nivel: 1,
+    vida: base.vida,
+    ataque: base.ataque,
+    defensa: base.defensa,
+    velocidad: base.velocidad
+  }
+  personajes.push(personaje)
+
+  res.status(201).json(personaje)
+})
+
+app.put("/api/characters/:id", (req, res) => {
+  const personaje = buscarPersonaje(Number(req.params.id))
+  if (!personaje) {
+    return res.status(404).json({ mensaje: "El personaje no existe." })
+  }
+
+  if (personaje.jugadorId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Ese personaje no es tuyo." })
+  }
+
+  if (personajeEnPartidaActiva(personaje.id)) {
+    return res.status(409).json({ mensaje: "El personaje está en una partida activa." })
+  }
+
+  const { nombre, nivel, vida, ataque, defensa, velocidad } = req.body
+
+  if (nombre !== undefined && (typeof nombre !== "string" || nombre.trim() === "")) {
+    return res.status(400).json({ mensaje: "El nombre no es válido." })
+  }
+
+  const numericos = { nivel, vida, ataque, defensa, velocidad }
+  for (const campo in numericos) {
+    if (numericos[campo] !== undefined && !esEnteroPositivo(numericos[campo])) {
+      return res.status(400).json({ mensaje: `El campo ${campo} debe ser un entero mayor que 0.` })
+    }
+  }
+
+  if (nombre !== undefined) personaje.nombre = nombre.trim()
+  if (nivel !== undefined) personaje.nivel = nivel
+  if (vida !== undefined) personaje.vida = vida
+  if (ataque !== undefined) personaje.ataque = ataque
+  if (defensa !== undefined) personaje.defensa = defensa
+  if (velocidad !== undefined) personaje.velocidad = velocidad
+
+  res.json(personaje)
+})
+
+app.delete("/api/characters/:id", (req, res) => {
+  const personaje = buscarPersonaje(Number(req.params.id))
+  if (!personaje) {
+    return res.status(404).json({ mensaje: "El personaje no existe." })
+  }
+
+  if (personaje.jugadorId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Ese personaje no es tuyo." })
+  }
+
+  if (personajeEnPartidaActiva(personaje.id)) {
+    return res.status(409).json({ mensaje: "El personaje está en una partida activa." })
+  }
+
+  personajes.splice(personajes.indexOf(personaje), 1)
+  res.json({ mensaje: "Personaje eliminado." })
 })
 
 app.listen(PUERTO, () => {
