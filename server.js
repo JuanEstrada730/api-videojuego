@@ -19,6 +19,7 @@ const personajes = []
 const partidas = []
 let siguienteIdJugador = 1
 let siguienteIdPersonaje = 1
+let siguienteIdPartida = 1
 
 function cifrar(contrasena) {
   return createHash("sha256").update(contrasena).digest("hex")
@@ -46,12 +47,58 @@ function buscarPersonaje(id) {
   return personajes.find((p) => p.id === id)
 }
 
+function buscarPartida(id) {
+  return partidas.find((p) => p.id === id)
+}
+
 function personajeEnPartidaActiva(personajeId) {
   return partidas.some(
     (p) =>
       (p.estado === "pendiente" || p.estado === "en_curso") &&
       p.combatientes.some((c) => c.personajeId === personajeId)
   )
+}
+
+function crearCombatiente(personaje) {
+  return {
+    jugadorId: personaje.jugadorId,
+    personajeId: personaje.id,
+    nombre: personaje.nombre,
+    clase: personaje.clase,
+    nivel: personaje.nivel,
+    vida: personaje.vida,
+    vidaMaxima: personaje.vida,
+    ataque: personaje.ataque,
+    defensa: personaje.defensa,
+    velocidad: personaje.velocidad,
+    defendiendo: false,
+    espera: 0
+  }
+}
+
+function verPartida(partida) {
+  return {
+    id: partida.id,
+    estado: partida.estado,
+    creadorId: partida.creadorId,
+    oponenteId: partida.oponenteId,
+    contraSistema: partida.contraSistema,
+    turnoDe: partida.turnoDe,
+    numeroTurno: partida.historial.length + 1,
+    ganadorId: partida.ganadorId,
+    combatientes: partida.combatientes
+  }
+}
+
+function resumenPartida(partida) {
+  return {
+    id: partida.id,
+    estado: partida.estado,
+    creadorId: partida.creadorId,
+    oponenteId: partida.oponenteId,
+    contraSistema: partida.contraSistema,
+    jugadoresEnPartida: partida.combatientes.length
+  }
 }
 
 app.get("/api/estado", (req, res) => {
@@ -281,6 +328,125 @@ app.delete("/api/characters/:id", (req, res) => {
 
   personajes.splice(personajes.indexOf(personaje), 1)
   res.json({ mensaje: "Personaje eliminado." })
+})
+
+app.post("/api/games", (req, res) => {
+  const { personajeId, oponenteId, contraSistema } = req.body
+
+  const personaje = buscarPersonaje(Number(personajeId))
+  if (!personaje) {
+    return res.status(404).json({ mensaje: "El personaje no existe." })
+  }
+
+  if (personaje.jugadorId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Ese personaje no es tuyo." })
+  }
+
+  let oponente = null
+  if (oponenteId !== undefined && oponenteId !== null) {
+    oponente = buscarJugador(Number(oponenteId))
+    if (!oponente) {
+      return res.status(404).json({ mensaje: "El oponente no existe." })
+    }
+    if (oponente.id === req.jugador.id) {
+      return res.status(400).json({ mensaje: "No puedes invitarte a ti mismo." })
+    }
+  }
+
+  const partida = {
+    id: siguienteIdPartida++,
+    estado: "pendiente",
+    creadorId: req.jugador.id,
+    oponenteId: oponente ? oponente.id : null,
+    contraSistema: false,
+    turnoDe: null,
+    ganadorId: null,
+    combatientes: [crearCombatiente(personaje)],
+    historial: []
+  }
+
+  partidas.push(partida)
+  res.status(201).json(verPartida(partida))
+})
+
+app.get("/api/games", (req, res) => {
+  const { estado } = req.query
+  let lista = partidas
+
+  if (estado) {
+    lista = lista.filter((p) => p.estado === estado)
+  }
+
+  res.json(lista.map(resumenPartida))
+})
+
+app.get("/api/games/:id", (req, res) => {
+  const partida = buscarPartida(Number(req.params.id))
+  if (!partida) {
+    return res.status(404).json({ mensaje: "La partida no existe." })
+  }
+  res.json(verPartida(partida))
+})
+
+app.post("/api/games/:id/join", (req, res) => {
+  const partida = buscarPartida(Number(req.params.id))
+  if (!partida) {
+    return res.status(404).json({ mensaje: "La partida no existe." })
+  }
+
+  if (partida.estado !== "pendiente") {
+    return res.status(409).json({ mensaje: "Esta partida ya no está disponible." })
+  }
+
+  if (partida.creadorId === req.jugador.id) {
+    return res.status(400).json({ mensaje: "No puedes unirte a tu propia partida." })
+  }
+
+  if (partida.oponenteId !== null && partida.oponenteId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Esta partida es una invitación para otro jugador." })
+  }
+
+  const personaje = buscarPersonaje(Number(req.body.personajeId))
+  if (!personaje) {
+    return res.status(404).json({ mensaje: "El personaje no existe." })
+  }
+
+  if (personaje.jugadorId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Ese personaje no es tuyo." })
+  }
+
+  const creador = partida.combatientes[0]
+  const rival = crearCombatiente(personaje)
+  partida.combatientes.push(rival)
+  partida.oponenteId = req.jugador.id
+  partida.estado = "en_curso"
+  partida.turnoDe = rival.velocidad > creador.velocidad ? rival.jugadorId : creador.jugadorId
+
+  res.json(verPartida(partida))
+})
+
+app.post("/api/games/:id/cancel", (req, res) => {
+  const partida = buscarPartida(Number(req.params.id))
+  if (!partida) {
+    return res.status(404).json({ mensaje: "La partida no existe." })
+  }
+
+  const participa = partida.combatientes.some((c) => c.jugadorId === req.jugador.id)
+  if (!participa) {
+    return res.status(403).json({ mensaje: "No participas en esta partida." })
+  }
+
+  if (partida.estado === "finalizada" || partida.estado === "cancelada") {
+    return res.status(409).json({ mensaje: "La partida ya terminó." })
+  }
+
+  if (partida.estado === "pendiente" && partida.creadorId !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "Solo el creador puede cancelar una partida pendiente." })
+  }
+
+  partida.estado = "cancelada"
+  partida.turnoDe = null
+  res.json(verPartida(partida))
 })
 
 app.listen(PUERTO, () => {
