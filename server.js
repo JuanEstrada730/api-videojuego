@@ -14,6 +14,15 @@ const CLASES = {
   arquero: { vida: 90, ataque: 17, defensa: 8, velocidad: 14 }
 }
 
+const HABILIDADES = {
+  guerrero: { nombre: "Golpe poderoso", multiplicador: 1.6, ignoraDefensa: false },
+  mago: { nombre: "Bola de fuego", multiplicador: 1.4, ignoraDefensa: true },
+  arquero: { nombre: "Flecha certera", multiplicador: 1.3, ignoraDefensa: true }
+}
+
+const ACCIONES = ["atacar", "defender", "habilidad", "curar"]
+const ESPERA_HABILIDAD = 2
+
 const jugadores = []
 const personajes = []
 const partidas = []
@@ -76,6 +85,26 @@ function crearCombatiente(personaje) {
   }
 }
 
+function crearEnemigo() {
+  const nombres = Object.keys(CLASES)
+  const clase = nombres[Math.floor(Math.random() * nombres.length)]
+  const base = CLASES[clase]
+  return {
+    jugadorId: 0,
+    personajeId: 0,
+    nombre: "Enemigo del sistema",
+    clase,
+    nivel: 1,
+    vida: base.vida,
+    vidaMaxima: base.vida,
+    ataque: base.ataque,
+    defensa: base.defensa,
+    velocidad: base.velocidad,
+    defendiendo: false,
+    espera: 0
+  }
+}
+
 function verPartida(partida) {
   return {
     id: partida.id,
@@ -99,6 +128,111 @@ function resumenPartida(partida) {
     contraSistema: partida.contraSistema,
     jugadoresEnPartida: partida.combatientes.length
   }
+}
+
+function calcularDanio(atacante, objetivo, especial) {
+  let danio
+  if (especial) {
+    const habilidad = HABILIDADES[atacante.clase]
+    const defensa = habilidad.ignoraDefensa ? 0 : Math.floor(objetivo.defensa / 2)
+    danio = Math.floor(atacante.ataque * habilidad.multiplicador) - defensa
+  } else {
+    danio = atacante.ataque - Math.floor(objetivo.defensa / 2)
+  }
+  danio = Math.max(1, danio)
+  if (objetivo.defendiendo) {
+    danio = Math.max(1, Math.floor(danio / 2))
+  }
+  return danio
+}
+
+function finalizarPartida(partida, ganador, perdedor) {
+  partida.estado = "finalizada"
+  partida.ganadorId = ganador.jugadorId
+  partida.turnoDe = null
+  const jugadorGanador = buscarJugador(ganador.jugadorId)
+  const jugadorPerdedor = buscarJugador(perdedor.jugadorId)
+  if (jugadorGanador) jugadorGanador.victorias++
+  if (jugadorPerdedor) jugadorPerdedor.derrotas++
+}
+
+function aplicarAccion(partida, actor, objetivo, accion) {
+  actor.defendiendo = false
+  if (actor.espera > 0) actor.espera--
+
+  let descripcion = ""
+  let danio = 0
+  let curacion = 0
+
+  if (accion === "atacar") {
+    danio = calcularDanio(actor, objetivo, false)
+    objetivo.vida = Math.max(0, objetivo.vida - danio)
+    descripcion = `${actor.nombre} atacó a ${objetivo.nombre} y le quitó ${danio} de vida.`
+  }
+
+  if (accion === "defender") {
+    actor.defendiendo = true
+    descripcion = `${actor.nombre} se puso en guardia y recibirá menos daño.`
+  }
+
+  if (accion === "habilidad") {
+    danio = calcularDanio(actor, objetivo, true)
+    objetivo.vida = Math.max(0, objetivo.vida - danio)
+    actor.espera = ESPERA_HABILIDAD
+    descripcion = `${actor.nombre} usó ${HABILIDADES[actor.clase].nombre} y le quitó ${danio} de vida a ${objetivo.nombre}.`
+  }
+
+  if (accion === "curar") {
+    const vidaAntes = actor.vida
+    actor.vida = Math.min(actor.vidaMaxima, actor.vida + Math.floor(actor.vidaMaxima * 0.25))
+    curacion = actor.vida - vidaAntes
+    descripcion = `${actor.nombre} se curó ${curacion} de vida.`
+  }
+
+  const evento = {
+    turno: partida.historial.length + 1,
+    jugadorId: actor.jugadorId,
+    personaje: actor.nombre,
+    accion,
+    danio,
+    curacion,
+    descripcion,
+    vidaActor: actor.vida,
+    vidaObjetivo: objetivo.vida
+  }
+  partida.historial.push(evento)
+
+  if (objetivo.vida <= 0) {
+    finalizarPartida(partida, actor, objetivo)
+    partida.historial.push({
+      turno: partida.historial.length + 1,
+      jugadorId: actor.jugadorId,
+      personaje: actor.nombre,
+      accion: "fin",
+      danio: 0,
+      curacion: 0,
+      descripcion: `${objetivo.nombre} quedó derrotado. Gana ${actor.nombre}.`,
+      vidaActor: actor.vida,
+      vidaObjetivo: objetivo.vida
+    })
+  } else {
+    partida.turnoDe = objetivo.jugadorId
+  }
+
+  return evento
+}
+
+function elegirAccionEnemigo(enemigo) {
+  if (enemigo.vida < enemigo.vidaMaxima * 0.35 && Math.random() < 0.6) {
+    return "curar"
+  }
+  if (enemigo.espera === 0 && Math.random() < 0.4) {
+    return "habilidad"
+  }
+  if (Math.random() < 0.15) {
+    return "defender"
+  }
+  return "atacar"
 }
 
 app.get("/api/estado", (req, res) => {
@@ -358,11 +492,28 @@ app.post("/api/games", (req, res) => {
     estado: "pendiente",
     creadorId: req.jugador.id,
     oponenteId: oponente ? oponente.id : null,
-    contraSistema: false,
+    contraSistema: contraSistema === true,
     turnoDe: null,
     ganadorId: null,
     combatientes: [crearCombatiente(personaje)],
     historial: []
+  }
+
+  if (partida.contraSistema) {
+    const enemigo = crearEnemigo()
+    partida.oponenteId = 0
+    partida.combatientes.push(enemigo)
+    partida.estado = "en_curso"
+    const jugador = partida.combatientes[0]
+    partida.turnoDe = enemigo.velocidad > jugador.velocidad ? 0 : jugador.jugadorId
+    partidas.push(partida)
+
+    if (partida.turnoDe === 0) {
+      const accion = elegirAccionEnemigo(enemigo)
+      aplicarAccion(partida, enemigo, jugador, accion)
+    }
+
+    return res.status(201).json(verPartida(partida))
   }
 
   partidas.push(partida)
@@ -378,6 +529,14 @@ app.get("/api/games", (req, res) => {
   }
 
   res.json(lista.map(resumenPartida))
+})
+
+app.get("/api/games/:id/history", (req, res) => {
+  const partida = buscarPartida(Number(req.params.id))
+  if (!partida) {
+    return res.status(404).json({ mensaje: "La partida no existe." })
+  }
+  res.json(partida.historial)
 })
 
 app.get("/api/games/:id", (req, res) => {
@@ -447,6 +606,52 @@ app.post("/api/games/:id/cancel", (req, res) => {
   partida.estado = "cancelada"
   partida.turnoDe = null
   res.json(verPartida(partida))
+})
+
+app.post("/api/games/:id/actions", (req, res) => {
+  const partida = buscarPartida(Number(req.params.id))
+  if (!partida) {
+    return res.status(404).json({ mensaje: "La partida no existe." })
+  }
+
+  const actor = partida.combatientes.find((c) => c.jugadorId === req.jugador.id)
+  if (!actor) {
+    return res.status(403).json({ mensaje: "No participas en esta partida." })
+  }
+
+  if (partida.estado !== "en_curso") {
+    return res.status(409).json({ mensaje: `La partida está ${partida.estado}, no se pueden hacer acciones.` })
+  }
+
+  const accion = String(req.body.accion || "").toLowerCase()
+  if (!ACCIONES.includes(accion)) {
+    return res.status(400).json({ mensaje: "La acción debe ser atacar, defender, habilidad o curar." })
+  }
+
+  if (partida.turnoDe !== req.jugador.id) {
+    return res.status(403).json({ mensaje: "No es tu turno." })
+  }
+
+  if (actor.vida <= 0) {
+    return res.status(409).json({ mensaje: "Tu personaje está derrotado y no puede actuar." })
+  }
+
+  if (accion === "habilidad" && actor.espera > 0) {
+    return res.status(409).json({
+      mensaje: `La habilidad especial estará lista en ${actor.espera} turno(s) tuyos.`
+    })
+  }
+
+  const objetivo = partida.combatientes.find((c) => c.jugadorId !== req.jugador.id)
+  const evento = aplicarAccion(partida, actor, objetivo, accion)
+  const eventos = [evento]
+
+  if (partida.estado === "en_curso" && partida.turnoDe === 0) {
+    const accionEnemigo = elegirAccionEnemigo(objetivo)
+    eventos.push(aplicarAccion(partida, objetivo, actor, accionEnemigo))
+  }
+
+  res.json({ eventos, partida: verPartida(partida) })
 })
 
 app.listen(PUERTO, () => {
